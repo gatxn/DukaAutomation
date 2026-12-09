@@ -97,6 +97,10 @@ WHATSAPP_GRAPH_VERSION = os.getenv('WHATSAPP_GRAPH_VERSION', 'v24.0')
 AFRICASTALKING_USERNAME = os.getenv('AFRICASTALKING_USERNAME', '')
 AFRICASTALKING_API_KEY = os.getenv('AFRICASTALKING_API_KEY', '')
 AFRICASTALKING_SENDER_ID = os.getenv('AFRICASTALKING_SENDER_ID', '')
+# Reawap (reawap.com): an unofficial linked-device WhatsApp gateway with no Meta verification. Set to
+# a number-scoped API key (rw_live_...) to send WhatsApp OTPs through it; it takes priority over the
+# Cloud API and Ghala. Unset it once the official Meta route is verified. See OWNER_ACTION_REQUIRED.md.
+REAWAP_API_KEY = os.getenv('REAWAP_API_KEY', '')
 GHALA_API_KEY = os.getenv('GHALA_API_KEY', '')
 GHALA_OTP_TEMPLATE_NAME = os.getenv('GHALA_OTP_TEMPLATE_NAME', '')
 GHALA_OTP_TEMPLATE_LANGUAGE = os.getenv('GHALA_OTP_TEMPLATE_LANGUAGE', 'en')

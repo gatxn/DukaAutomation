@@ -179,6 +179,24 @@ Settings shows it and its Retry button resends. Use a real `process_jobs` worker
 **Not yet verified:** the webhook shape, signature and send format follow Meta's documentation and
 are unit-tested with mocks, but nothing has run against Meta's live API.
 
+## 7e. Reawap (WhatsApp OTP and the AI assistant with no Meta verification)
+
+Reawap (reawap.com) links a normal WhatsApp number as a "linked device", like WhatsApp Web. There is no
+Meta Business Verification, WABA or template approval. **It is unofficial: WhatsApp can restrict a number it
+sees as spam, and Reawap does not refund for that.** Use a dedicated SIM, never your main personal number.
+A number registered on the official Cloud API (e.g. the Ghala number) cannot also be linked here.
+
+1. Get a spare SIM with WhatsApp (or WhatsApp Business) installed. At reawap.com create an account, add a
+   number, and link it (Linked devices -> scan the QR, or "Link with phone number instead").
+2. In Reawap -> API keys, create a key **for that one number** (not "All numbers"). It starts `rw_live_`.
+3. **OTP:** in Render, add env var `REAWAP_API_KEY` = that key. While set it is used for WhatsApp OTP instead
+   of the Cloud API and Ghala. Delete it to go back. Delivery can trail by a few seconds (Reawap paces sends).
+4. **AI assistant:** in Duka -> Settings -> Reawap, paste the number key, then in Reawap -> Webhooks add the
+   URL Duka shows (`https://dukanibot.com/webhooks/reawap/<id>/`), tick `message.received`, copy the signing
+   secret back into Duka, and press Check connection. Then add your OpenAI key and enable live replies.
+5. Only message people who contacted you first or opted in, open WhatsApp on the phone every couple of
+   weeks, and keep the phone online. Photos are not sent through Reawap yet; text is.
+
 ## 8. A Sentry (or GlitchTip) account (optional but recommended)
 
 **What:** An error-tracking project.

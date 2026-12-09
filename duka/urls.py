@@ -22,6 +22,7 @@ urlpatterns = [
     path('api/settings/', views.save_settings),
     path('api/connections/', connections.settings_api),
     path('api/connections/ghala/register/', connections.register_ghala),
+    path('api/connections/reawap/check/', connections.check_reawap),
     path('api/products/<int:product_id>/photo/', connections.product_photo),
     path('api/products/<int:product_id>/photos/', connections.product_gallery),
     path('api/products/<int:product_id>/photos/<int:photo_id>/delete/', connections.delete_gallery_photo),

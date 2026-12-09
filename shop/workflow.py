@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.core.exceptions import ValidationError
 from .models import Conversation, Message, Product, Order, Connection, WebhookEvent, Job
-from .providers import call, sales_reply, ProviderError
+from .providers import call, sales_reply, reawap_send, ProviderError
 
 def https_url(value):
     try:
@@ -107,6 +107,28 @@ def receive_meta(event,connection):
         raise ProviderError('WhatsApp message has an invalid timestamp.') from None
     _store_inbound(connection,phone,text,external,sent,event.payload.get('name'))
 
+def receive_reawap(event,connection):
+    """An inbound text from Reawap's `message.received` webhook (envelope: id, type, createdAt, numberId, data)."""
+    data=event.payload.get('data')
+    if not isinstance(data,dict) or data.get('direction')!='inbound' or data.get('type')!='text':
+        return # Media, calls and our own sends are retained but not answered automatically.
+    chat=str(data.get('chatId') or '')
+    if '@g.us' in chat or '@newsletter' in chat or '@broadcast' in chat:
+        return # Never auto-reply into groups or channels.
+    phone=str(data.get('from','')).lstrip('+')
+    text=data.get('text')
+    external=data.get('id')
+    if not re.fullmatch(r'[1-9]\d{7,14}',phone) or not isinstance(text,str) or not 1<=len(text)<=10000 or not isinstance(external,str) or not 1<=len(external)<=255:
+        raise ProviderError('Unsupported WhatsApp message: only incoming text from a phone number is handled automatically.')
+    try:
+        sent=parse_datetime(str(data.get('createdAt')))
+        if not sent or timezone.is_naive(sent) or sent>timezone.now()+timezone.timedelta(minutes=5):
+            raise ValueError()
+    except (ValueError,OverflowError):
+        raise ProviderError('Reawap message has an invalid timestamp.') from None
+    contact=data.get('contact')
+    _store_inbound(connection,phone,text,external,sent,contact.get('name') if isinstance(contact,dict) else None)
+
 def _store_inbound(connection,phone,text,external,sent,name):
     from .connections import enqueue
     with transaction.atomic():
@@ -125,7 +147,7 @@ def quote_text(product,quantity,address,delivery):
 def replies_ready(connection):
     # Ghala also answers customers itself unless its native auto-replies are off; the direct Meta
     # connection has no second agent to conflict with.
-    return connection.uses_meta or connection.ghala_auto_reply_disabled
+    return connection.uses_meta or connection.uses_reawap or connection.ghala_auto_reply_disabled
 
 def agent_job(job,connection):
     conversation=Conversation.objects.get(id=job.payload['conversation_id'],shop=job.shop)
@@ -133,7 +155,7 @@ def agent_job(job,connection):
     latest=conversation.messages.filter(direction='in').order_by('-id').first()
     if conversation.human or not connection.agent_enabled or not replies_ready(connection) or not latest or latest.id!=message.id:
         return
-    if not conversation.last_inbound_at or (timezone.now()-conversation.last_inbound_at).total_seconds()>=23*3600:
+    if not connection.uses_reawap and (not conversation.last_inbound_at or (timezone.now()-conversation.last_inbound_at).total_seconds()>=23*3600):
         raise ProviderError('The WhatsApp reply window has ended. Use an approved template in Ghala.')
     if not job.result:
         order=Order.objects.filter(shop=job.shop,origin_key=f'inbound-{message.id}').first()
@@ -199,6 +221,12 @@ def agent_job(job,connection):
 
 def send(job,connection,payload):
     conversation=Conversation.objects.get(id=payload['conversation_id'],shop=job.shop,is_demo=False)
+    # Reawap is a linked device, so it has no 24-hour customer-service window; the official routes do.
+    if connection.uses_reawap:
+        # Photos are not sent through Reawap yet; the text still goes out.
+        reawap_send(connection.reawap_token,conversation.phone,payload['text'],key=job.key,raw=False)
+        Message.objects.get_or_create(conversation=conversation,external_id='duka-'+job.key,defaults={'direction':'out','body':payload['text'],'delivery_status':'accepted'})
+        return
     if not conversation.last_inbound_at or (timezone.now()-conversation.last_inbound_at).total_seconds()>=24*3600:
         raise ProviderError('The WhatsApp 24-hour reply window has ended. Use an approved template in Ghala.')
     if connection.uses_meta:
@@ -243,6 +271,8 @@ def process(job):
             receive(event,connection)
         elif event.provider=='meta':
             receive_meta(event,connection)
+        elif event.provider=='reawap':
+            receive_reawap(event,connection)
         else:
             verify_payment(event,connection)
     elif job.kind=='agent':

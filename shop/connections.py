@@ -26,7 +26,7 @@ from .audit import log_action
 from .providers import call, sales_reply, ProviderError
 from . import inline
 
-SECRET_FIELDS = ('ghala_token','ghala_secret','snippe_token','snippe_secret','openai_key','meta_token')
+SECRET_FIELDS = ('ghala_token','ghala_secret','snippe_token','snippe_secret','openai_key','meta_token','reawap_token','reawap_secret')
 MAP_FIELDS = ('phone','text','message_id','timestamp','name')
 
 def connection_for(user, min_role=ROLE_AGENT):
@@ -48,7 +48,7 @@ def public_url(value):
 
 def status(c):
     jobs = list(Job.objects.filter(shop=c.shop).order_by('-id').values('id','kind','status','attempts','error','created_at')[:15])
-    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':bool(c.worker_heartbeat and (timezone.now()-c.worker_heartbeat).total_seconds()<90),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe')}}
+    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':bool(c.worker_heartbeat and (timezone.now()-c.worker_heartbeat).total_seconds()<90),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe','reawap')}}
 
 @require_http_methods(['GET','POST'])
 @api
@@ -91,8 +91,8 @@ def settings_api(request):
             c.ghala_map = mapping
         if c.mapping_confirmed and any(not c.ghala_map.get(k) for k in ('phone','text','message_id','timestamp')):
             raise ValidationError('Set phone, text, message ID and timestamp field paths before confirming the mapping.')
-        if c.agent_enabled and not (c.openai_key and (c.uses_meta or (c.ghala_token and c.ghala_secret and c.mapping_confirmed and c.ghala_auto_reply_disabled and c.public_url))):
-            raise ValidationError('To enable live replies, add your AI key and connect WhatsApp: either the Meta number ID and token, or Ghala credentials, a public URL, verified field mapping, and Ghala native auto-replies turned off.')
+        if c.agent_enabled and not (c.openai_key and (c.uses_meta or c.uses_reawap or (c.ghala_token and c.ghala_secret and c.mapping_confirmed and c.ghala_auto_reply_disabled and c.public_url))):
+            raise ValidationError('To enable live replies, add your AI key and connect WhatsApp: either the Meta number ID and token, a Reawap number key, or Ghala credentials, a public URL, verified field mapping, and Ghala native auto-replies turned off.')
         if c.uses_meta and ({'meta_token','meta_phone_number_id'} & set(data)):
             # Proves the token really controls this number before inbound messages are routed to this shop.
             if Connection.objects.filter(meta_phone_number_id=c.meta_phone_number_id).exclude(pk=c.pk).exists():
@@ -101,6 +101,12 @@ def settings_api(request):
                 call('Meta',f'/{settings.WHATSAPP_GRAPH_VERSION}/{c.meta_phone_number_id}?fields=display_phone_number',c.meta_token)
             except ProviderError as exc:
                 raise ValidationError(f'Could not confirm this WhatsApp number with Meta. {exc}') from None
+        if c.uses_reawap and 'reawap_token' in data and data['reawap_token'].strip():
+            # Proves the key is valid and scoped to one number (an account key cannot send without a numberId).
+            try:
+                call('Reawap','/api/v1/number',c.reawap_token)
+            except ProviderError as exc:
+                raise ValidationError(f'Could not confirm this Reawap key. Create a key for one number in Reawap and paste it here. {exc}') from None
         c.save()
     except (ValidationError,ValueError) as exc:
         return JsonResponse({'error':' '.join(exc.messages) if isinstance(exc,ValidationError) else str(exc)},status=400)
@@ -126,6 +132,21 @@ def register_ghala(request):
         return JsonResponse({'ok':True})
     except (ProviderError,ValueError) as exc:
         return JsonResponse({'error':str(exc)},status=400)
+
+@require_POST
+@api
+def check_reawap(request):
+    """Asks Reawap for the linked number's state, so a manager can see 'connected' or a re-link prompt."""
+    c = connection_for(request.user, min_role=ROLE_MANAGER)
+    if not c.reawap_token:
+        return JsonResponse({'error':'Save your Reawap number key first.'},status=400)
+    try:
+        info = call('Reawap','/api/v1/number',c.reawap_token)
+    except ProviderError as exc:
+        return JsonResponse({'error':str(exc)},status=400)
+    state = info.get('status') if isinstance(info.get('status'),str) else 'unknown'
+    phone = info.get('phone') if isinstance(info.get('phone'),str) else ''
+    return JsonResponse({'status':state,'phone':phone,'connected':state=='connected'})
 
 @require_POST
 @api
@@ -200,7 +221,7 @@ def send_message(request,contact_id):
     body = request.payload.get('text','')
     if not isinstance(body,str) or not 1<=len(body.strip())<=4000:
         return JsonResponse({'error':'Write a message of up to 4,000 characters.'},status=400)
-    if not (c.ghala_token or c.uses_meta):
+    if not (c.ghala_token or c.uses_meta or c.uses_reawap):
         return JsonResponse({'error':'Connect WhatsApp in Settings first.'},status=400)
     # Manual replies pause the assistant before the message is queued.
     Conversation.objects.filter(id=conversation.id).update(human=True,quote={})
@@ -317,7 +338,7 @@ def remove_staff(request,membership_id):
 @csrf_exempt
 @require_POST
 def webhook(request,provider,webhook_id):
-    if provider not in {'ghala','snippe'}:
+    if provider not in {'ghala','snippe','reawap'}:
         return JsonResponse({'error':'Unknown provider.'},status=404)
     c = get_object_or_404(Connection,webhook_id=webhook_id)
     secret = getattr(c,provider+'_secret')
@@ -327,8 +348,13 @@ def webhook(request,provider,webhook_id):
         raw = request.body
         if len(raw)>1024*1024:
             return JsonResponse({'error':'Payload too large.'},status=413)
-        timestamp = request.headers.get('X-Ghala-Timestamp' if provider=='ghala' else 'X-Webhook-Timestamp','')
-        signature = request.headers.get('X-Ghala-Signature' if provider=='ghala' else 'X-Webhook-Signature','')
+        if provider=='reawap':
+            # Reawap-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">
+            parts = dict(p.split('=',1) for p in request.headers.get('Reawap-Signature','').split(',') if '=' in p)
+            timestamp,signature = parts.get('t',''),parts.get('v1','')
+        else:
+            timestamp = request.headers.get('X-Ghala-Timestamp' if provider=='ghala' else 'X-Webhook-Timestamp','')
+            signature = request.headers.get('X-Ghala-Signature' if provider=='ghala' else 'X-Webhook-Signature','')
         if abs(time.time()-int(timestamp))>300:
             raise ValueError()
         expected = hmac.new(reveal(secret).encode(),timestamp.encode()+b'.'+raw,hashlib.sha256).hexdigest()
@@ -345,10 +371,15 @@ def webhook(request,provider,webhook_id):
             raise ValueError()
     except (ValueError,UnicodeDecodeError):
         return JsonResponse({'error':'Invalid signed event.'},status=401)
+    if provider=='reawap' and event_type!='message.received':
+        # Sent/delivered/read and call events are acknowledged but not stored; only inbound messages matter here.
+        return JsonResponse({'received':True})
     with transaction.atomic():
         event,created = WebhookEvent.objects.get_or_create(shop=c.shop,provider=provider,delivery_id=delivery_id,defaults={'event_type':event_type,'payload':payload})
         if created:
             enqueue(c.shop,'webhook',f'event-{event.id}',{'event_id':event.id})
+    if provider=='reawap' and created:
+        inline.kick()
     return JsonResponse({'received':True})
 
 @csrf_exempt

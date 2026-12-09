@@ -203,12 +203,20 @@ class Connection(models.Model):
     # saved, so one shop cannot claim another shop's number ID and receive its customers' messages.
     meta_token = models.TextField(blank=True)
     meta_phone_number_id = models.CharField(max_length=40,blank=True)
+    # Reawap (reawap.com), an unofficial linked-device gateway that needs no Meta verification.
+    # reawap_token: an API key scoped to one number; reawap_secret: the webhook signing secret.
+    reawap_token = models.TextField(blank=True)
+    reawap_secret = models.TextField(blank=True)
     class Meta:
         constraints = [models.UniqueConstraint(fields=['meta_phone_number_id'],condition=~Q(meta_phone_number_id=''),name='unique_meta_phone_number_id')]
 
     @property
     def uses_meta(self):
         return bool(self.meta_token and self.meta_phone_number_id)
+
+    @property
+    def uses_reawap(self):
+        return bool(self.reawap_token and not self.uses_meta)
 
 class WebhookEvent(models.Model):
     shop = models.ForeignKey(Shop,on_delete=models.CASCADE)

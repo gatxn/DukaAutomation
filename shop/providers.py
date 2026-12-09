@@ -26,7 +26,7 @@ def _request(provider, url, headers, payload, form=False):
                 raise ValueError()
             return result
     except HTTPError as exc:
-        messages = {401:'Credential rejected. Check the saved token.',403:'Account permission denied.',402:'Your account needs API access or billing.',409:'Conflict or messaging window closed. Review the provider dashboard.',429:'Rate limit reached. Try again later.'}
+        messages = {401:'Credential rejected. Check the saved token.',403:'Account permission denied.',402:'Your account needs API access or billing.',409:'Conflict or messaging window closed. Review the provider dashboard.',429:'Rate limit reached. Try again later.',422:'The provider rejected the request. Check the phone number is on WhatsApp.',503:'The provider is unavailable or the WhatsApp number is offline. Re-link it in the provider dashboard.'}
         raise ProviderError(f'{provider}: {messages.get(exc.code,"Request failed (HTTP "+str(exc.code)+"). Review the provider dashboard.")}') from None
     except (URLError, TimeoutError, ValueError, OSError):
         raise ProviderError(f'{provider} did not return a valid response. Try again later.') from None
@@ -34,7 +34,7 @@ def _request(provider, url, headers, payload, form=False):
 def call(provider, path, token, payload=None, key=None, raw=False):
     """raw=True skips the per-shop Fernet reveal() step, for platform-level credentials
     (settings.py env vars, e.g. RESEND_API_KEY) that were never sealed in the first place."""
-    bases = {'Ghala':'https://v2.ghala.io','Snippe':'https://api.snippe.sh','OpenAI':'https://api.openai.com','Resend':'https://api.resend.com','Meta':'https://graph.facebook.com'}
+    bases = {'Ghala':'https://v2.ghala.io','Snippe':'https://api.snippe.sh','OpenAI':'https://api.openai.com','Resend':'https://api.resend.com','Meta':'https://graph.facebook.com','Reawap':'https://reawap.com'}
     if not token:
         raise ProviderError(f'Add your {provider} credential in Settings first.')
     secret = token if raw else reveal(token)
@@ -55,9 +55,25 @@ def whatsapp_otp(phone, code):
     """Meta's WhatsApp Cloud API when WHATSAPP_CLOUD_TOKEN is set (no middleman fee), otherwise
     the platform's Ghala team. Both need a pre-approved Authentication template, because
     WhatsApp rejects free text to someone who hasn't messaged the business first."""
+    if settings.REAWAP_API_KEY:
+        return _reawap_whatsapp_otp(phone, code)
     if settings.WHATSAPP_CLOUD_TOKEN:
         return _cloud_whatsapp_otp(phone, code)
     return _ghala_whatsapp_otp(phone, code)
+
+def reawap_send(token, phone, text, key=None, raw=True):
+    """One plain text message through a Reawap number (a linked WhatsApp device, so no template and no
+    24-hour window). `token` must be a key scoped to a single number. Reawap answers 202 with the queued
+    message; its own pacing means delivery can trail the call by a few seconds."""
+    result = call('Reawap', '/api/v1/messages', token, {'to':'+'+phone.lstrip('+'), 'text':text}, key=key, raw=raw)
+    if not result.get('id'):
+        raise ProviderError('Reawap did not confirm the message was accepted.')
+    return result
+
+def _reawap_whatsapp_otp(phone, code):
+    minutes = settings.OTP_TTL_SECONDS // 60
+    reawap_send(settings.REAWAP_API_KEY, phone,
+        f'Your Duka verification code is {code}. It expires in {minutes} minutes. Do not share this code with anyone.')
 
 def _cloud_whatsapp_otp(phone, code):
     if not (settings.WHATSAPP_PHONE_NUMBER_ID and settings.WHATSAPP_OTP_TEMPLATE_NAME):

@@ -38,6 +38,10 @@ services:
         sync: false
       - key: RESEND_FROM_EMAIL
         value: "Duka <no-reply@mail.dukanibot.com>"
+      # Reawap (reawap.com) number-scoped API key for WhatsApp OTP: no Meta verification needed.
+      # While set, it is used instead of the Cloud API and Ghala. Remove it to switch back.
+      - key: REAWAP_API_KEY
+        sync: false
       # Meta WhatsApp Cloud API for OTP (used instead of Ghala whenever the token is set).
       - key: WHATSAPP_CLOUD_TOKEN
         sync: false
