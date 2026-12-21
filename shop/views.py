@@ -1,4 +1,5 @@
 import json
+import logging
 import secrets
 from datetime import timedelta
 from functools import wraps
@@ -10,19 +11,22 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, connection as db_connection, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST, require_safe
-from .forms import ProductForm, ShopForm, SignupForm, OtpVerifyForm, OtpSetPasswordForm
-from .models import (Shop, Product, Conversation, Message, Order, Connection, Membership, UserProfile, OtpCode,
+from django.views.decorators.http import conditional_page, require_GET, require_POST, require_safe
+from .forms import ProductForm, ProductEditForm, ShopForm, SignupForm, OtpVerifyForm, OtpSetPasswordForm
+from .models import (Shop, Product, Conversation, Message, Order, Connection, Membership, UserProfile, OtpCode, OtpSend,
     ROLE_OWNER, ROLE_MANAGER, ROLE_AGENT, OTP_PURPOSE_SIGNUP, OTP_PURPOSE_RESET, OTP_CHANNEL_EMAIL, OTP_PHONE_CHANNELS, OTP_CHANNEL_CHOICES)
 from .permissions import shop_for_user, role_for
 from .providers import send_otp, ProviderError
 from .audit import log_action
+from .clientip import client_ip, is_public
 from .seed import seed_demo
+
+logger = logging.getLogger(__name__)
 
 OTP_MAX_ATTEMPTS = 5
 OTP_RESEND_COOLDOWN_SECONDS = 60
@@ -31,19 +35,43 @@ OTP_MAX_PER_HOUR = 5
 def _generate_otp():
     return f'{secrets.randbelow(1000000):06d}'
 
-def _resend_otp(otp):
-    """Shared by signup_verify and password_reset_verify's 'resend' action."""
-    if timezone.now() - otp.last_sent_at < timedelta(seconds=OTP_RESEND_COOLDOWN_SECONDS):
-        return 'Please wait a bit before requesting another code.'
-    recent = OtpCode.objects.filter(destination=otp.destination, purpose=otp.purpose,
-        created_at__gte=timezone.now()-timedelta(hours=1)).count()
-    if recent >= OTP_MAX_PER_HOUR:
-        return 'Too many codes requested. Try again later.'
-    code = _generate_otp()
+def _deliver_otp(request, channel, destination, code):
+    """Sends a code, or returns why not. The only way a code leaves the platform, so signup, password
+    reset and 'resend' all share the same limits."""
+    now = timezone.now()
+    address = client_ip(request)
+    OtpSend.objects.filter(created_at__lt=now-timedelta(days=2)).delete()
+    # Recorded before counting, so requests arriving together see each other instead of all slipping through.
+    sent = OtpSend.objects.create(channel=channel, destination=destination.lower(), ip_address=address)
+    others = OtpSend.objects.exclude(id=sent.id)
+    last_hour = others.filter(created_at__gte=now-timedelta(hours=1))
+    error = None
+    if last_hour.filter(destination=sent.destination, created_at__gte=now-timedelta(seconds=OTP_RESEND_COOLDOWN_SECONDS)).exists():
+        error = 'Please wait a bit before requesting another code.'
+    elif last_hour.filter(destination=sent.destination).count() >= OTP_MAX_PER_HOUR:
+        error = 'Too many codes requested. Try again later.'
+    elif is_public(address) and last_hour.filter(ip_address=address).count() >= settings.OTP_IP_HOURLY_LIMIT:
+        error = 'Too many codes requested. Try again later.'
+    elif channel in OTP_PHONE_CHANNELS and others.filter(channel__in=OTP_PHONE_CHANNELS, created_at__gte=now-timedelta(days=1)).count() >= settings.OTP_DAILY_LIMIT:
+        logger.error('Daily limit of %s phone verification codes reached', settings.OTP_DAILY_LIMIT)
+        error = 'Phone codes are not available right now. Use email, or try again later.'
+    if error:
+        sent.delete()
+        return error
     try:
-        send_otp(otp.channel, otp.destination, code)
+        send_otp(channel, destination, code)
     except ProviderError as exc:
+        if not exc.transient: # Refused outright, so nothing was sent or charged.
+            sent.delete()
         return str(exc)
+    return None
+
+def _resend_otp(request, otp):
+    """Shared by signup_verify and password_reset_verify's 'resend' action."""
+    code = _generate_otp()
+    error = _deliver_otp(request, otp.channel, otp.destination, code)
+    if error:
+        return error
     otp.code_hash = make_password(code)
     otp.last_sent_at = timezone.now()
     otp.expires_at = timezone.now() + timedelta(seconds=settings.OTP_TTL_SECONDS)
@@ -86,10 +114,9 @@ def signup(request):
         destination = form.cleaned_data['email'] if channel == OTP_CHANNEL_EMAIL else form.cleaned_data['phone']
         pending_user = form.save(commit=False)  # hashes the password without touching the DB
         code = _generate_otp()
-        try:
-            send_otp(channel, destination, code)
-        except ProviderError as exc:
-            form.add_error(None, str(exc))
+        send_error = _deliver_otp(request, channel, destination, code)
+        if send_error:
+            form.add_error(None, send_error)
             return render(request, 'signup.html', {'form':form})
         otp = OtpCode.objects.create(purpose=OTP_PURPOSE_SIGNUP, channel=channel, destination=destination,
             code_hash=make_password(code), pending_username=pending_user.username,
@@ -105,7 +132,7 @@ def signup_verify(request, token):
     resend_error = None
     form = OtpVerifyForm(request.POST or None)
     if request.method == 'POST' and 'resend' in request.POST:
-        resend_error = _resend_otp(otp)
+        resend_error = _resend_otp(request, otp)
         expired = False
         form = OtpVerifyForm()
     elif request.method == 'POST' and not expired and form.is_valid():
@@ -168,11 +195,8 @@ def password_reset_request(request):
                 profile = checked_user.profile
                 destination = checked_user.email if channel == OTP_CHANNEL_EMAIL else profile.phone
                 code = _generate_otp()
-                try:
-                    send_otp(channel, destination, code)
-                except ProviderError as exc:
-                    error = str(exc)
-                else:
+                error = _deliver_otp(request, channel, destination, code)
+                if not error:
                     otp = OtpCode.objects.create(purpose=OTP_PURPOSE_RESET, channel=channel, destination=destination,
                         code_hash=make_password(code), user=checked_user,
                         expires_at=timezone.now()+timedelta(seconds=settings.OTP_TTL_SECONDS))
@@ -196,7 +220,7 @@ def password_reset_verify(request, token):
     resend_error = None
     form = OtpSetPasswordForm(otp.user, request.POST or None) if not expired else None
     if request.method == 'POST' and 'resend' in request.POST:
-        resend_error = _resend_otp(otp)
+        resend_error = _resend_otp(request, otp)
         expired = False
         form = OtpSetPasswordForm(otp.user)
     elif form and request.method == 'POST' and form.is_valid():
@@ -240,16 +264,20 @@ def healthz(request):
     healthy = checks['database'] == 'ok'
     return JsonResponse({'status':'ok' if healthy else 'error','checks':checks}, status=200 if healthy else 503)
 
+ORDER_FIELDS = ('id','name','item','total','status','payment_status','fulfillment_status','is_demo','checkout_url','delivery_address',
+    'quantity','unit_price','delivery_fee','conversation_id','payment_method','payment_reference','attention','created_at','paid_at','reserved_until')
+
 @require_GET
+@conditional_page # The open workspace asks every few seconds; unchanged data costs the merchant no download.
 @api
 def state(request):
     shop = shop_for_user(request.user, min_role=ROLE_AGENT)
     contacts = []
     for c in Conversation.objects.filter(shop=shop).prefetch_related('messages','orders').order_by('id'):
         latest = max(c.orders.all(), key=lambda o:o.id, default=None)
-        contacts.append({'id':c.id,'name':c.name,'phone':c.phone,'is_demo':c.is_demo,'preview':c.preview,'human':c.human,'orderId':latest.id if latest else None,'messages':list(c.messages.order_by('id').values_list('direction','body','delivery_status','media_url'))})
-    products = [{'id':p.id,'name':p.name,'price':p.price,'stock':p.stock,'description':p.description,'image':p.image.url if p.image else '','gallery':[{'id':g.id,'url':g.image.url} for g in p.gallery.all()]} for p in Product.objects.filter(shop=shop).order_by('id').prefetch_related('gallery')]
-    return JsonResponse({'role':role_for(request.user),'account_email':request.user.email,'business':{'name':shop.name,'city':shop.city,'language':shop.language,'delivery':shop.delivery},'products':products,'contacts':contacts,'orders':list(Order.objects.filter(shop=shop).order_by('-id').values('id','name','item','total','status','payment_status','fulfillment_status','is_demo','checkout_url','delivery_address'))})
+        contacts.append({'id':c.id,'name':c.name,'phone':c.phone,'is_demo':c.is_demo,'preview':c.preview,'human':c.human,'attention':c.attention,'orderId':latest.id if latest else None,'messages':[(m.direction,m.body,m.delivery_status,m.media_url) for m in sorted(c.messages.all(), key=lambda m:m.id)]})
+    products = [{'id':p.id,'name':p.name,'price':p.price,'stock':p.stock,'is_demo':p.is_demo,'description':p.description,'image':p.image.url if p.image else '','gallery':[{'id':g.id,'url':g.image.url} for g in p.gallery.all()]} for p in Product.objects.filter(shop=shop).order_by('id').prefetch_related('gallery')]
+    return JsonResponse({'role':role_for(request.user),'account_email':request.user.email,'business':{'name':shop.name,'city':shop.city,'language':shop.language,'delivery':shop.delivery},'products':products,'contacts':contacts,'orders':list(Order.objects.filter(shop=shop).order_by('-id').values(*ORDER_FIELDS, phone=F('conversation__phone')))})
 
 @require_POST
 @api
@@ -283,6 +311,41 @@ def add_product(request):
 
 @require_POST
 @api
+@transaction.atomic
+def update_product(request, product_id):
+    shop = shop_for_user(request.user, min_role=ROLE_MANAGER)
+    product = get_object_or_404(Product.objects.select_for_update(), id=product_id, shop=shop)
+    before = {'price':product.price,'stock':product.stock}
+    form = ProductEditForm(request.payload, instance=product)
+    if not form.is_valid():
+        return JsonResponse({'error':'Check the product details.','fields':form.errors},status=400)
+    stock, seen = form.cleaned_data['stock'], form.cleaned_data['stock_seen']
+    if stock != seen:
+        if before['stock'] != seen:
+            return JsonResponse({'error':f'Stock changed to {before["stock"]} while you were editing, because of a new or cancelled order. Check it and save again.','stock':before['stock']},status=409)
+        product.stock = stock
+    if form.cleaned_data['sell']:
+        product.is_demo = False
+    product.save(update_fields=['name','price','description','stock','is_demo'])
+    log_action(request,'product_updated',target=product,shop=shop,before=before,after={'price':product.price,'stock':product.stock})
+    return JsonResponse({'ok':True})
+
+@require_POST
+@api
+@transaction.atomic
+def delete_product(request, product_id):
+    shop = shop_for_user(request.user, min_role=ROLE_MANAGER)
+    product = get_object_or_404(Product.objects.select_for_update(), id=product_id, shop=shop)
+    waiting = product.order_set.filter(is_demo=False, payment_status__in=(Order.PAYMENT_PENDING,Order.PAYMENT_PAID)).filter(
+        Q(fulfillment_status=Order.FULFILLMENT_UNFULFILLED)|Q(fulfillment_status=Order.FULFILLMENT_READY)).count()
+    if waiting:
+        return JsonResponse({'error':f'{waiting} open order(s) still need this product. Finish or cancel them first, or set the stock to 0 to stop selling it.'},status=409)
+    log_action(request,'product_deleted',target=product,shop=shop,name=product.name)
+    product.delete()
+    return JsonResponse({'ok':True})
+
+@require_POST
+@api
 def save_settings(request):
     shop = shop_for_user(request.user, min_role=ROLE_MANAGER)
     form = ShopForm(request.payload,instance=shop)
@@ -298,7 +361,7 @@ def save_settings(request):
 def conversation_action(request,contact_id,action):
     shop = shop_for_user(request.user, min_role=ROLE_AGENT)
     c = get_object_or_404(Conversation.objects.select_for_update().select_related('shop','product'),id=contact_id,shop=shop)
-    if not c.is_demo and action != 'handover':
+    if not c.is_demo and action not in ('handover','handled'):
         return JsonResponse({'error':'Use the live message and checkout controls for this customer.'},status=400)
     if action == 'handover':
         desired = request.payload.get('human')
@@ -307,7 +370,11 @@ def conversation_action(request,contact_id,action):
         c.human = desired
         if desired:
             c.quote = {}
-        c.save(update_fields=['human','quote'])
+        c.attention = ''
+        c.save(update_fields=['human','quote','attention'])
+    elif action == 'handled':
+        c.attention = ''
+        c.save(update_fields=['attention'])
     elif action == 'reply':
         body = ('Habari, mimi ni mhudumu wa duka. Nitakusaidia kukamilisha oda yako.' if c.human else f'Ndiyo, tunafika Sinza! Gharama ya usafirishaji ni TZS {c.shop.delivery:,}. Tafadhali tuma eneo lako la kufikishiwa.')
         Message.objects.create(conversation=c,direction='out',body=body)
@@ -318,7 +385,7 @@ def conversation_action(request,contact_id,action):
             return JsonResponse({'error':'No product is available for this conversation.'},status=400)
         if not Product.objects.filter(id=c.product_id,shop=c.shop,stock__gt=0).update(stock=F('stock')-1):
             return JsonResponse({'error':'This product is out of stock.'},status=409)
-        order = Order.objects.create(shop=c.shop,conversation=c,name=c.name,item=c.product.name,total=c.product.price+c.shop.delivery)
+        order = Order.objects.create(shop=c.shop,conversation=c,product=c.product,name=c.name,item=c.product.name,unit_price=c.product.price,delivery_fee=c.shop.delivery,total=c.product.price+c.shop.delivery)
         Message.objects.create(conversation=c,direction='out',body=f'Sample order #{order.id}: {order.item}, including delivery: TZS {order.total:,}. Live checkout requires a connected payment provider.')
     elif action == 'payment':
         order = Order.objects.filter(conversation=c,shop=c.shop,is_demo=True).first()

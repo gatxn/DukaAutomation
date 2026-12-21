@@ -53,6 +53,16 @@ class ProductForm(forms.ModelForm):
     def clean_image(self):
         return clean_photo(self.cleaned_data.get('image'))
 
+class ProductEditForm(forms.ModelForm):
+    price = forms.IntegerField(min_value=1, max_value=100000000)
+    stock = forms.IntegerField(min_value=0, max_value=100000)
+    # What the merchant saw before typing, so an order placed meanwhile is not silently undone.
+    stock_seen = forms.IntegerField(min_value=0)
+    sell = forms.BooleanField(required=False) # Turns a signup sample into a real product.
+    class Meta:
+        model = Product
+        fields = ['name', 'price', 'description']
+
 def clean_photo(upload):
     if not upload:
         return upload

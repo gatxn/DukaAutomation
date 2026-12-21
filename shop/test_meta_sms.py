@@ -163,10 +163,18 @@ class MetaWebhookTests(TestCase):
         self.assertEqual(Message.objects.filter(direction='in').count(), 1)
         self.assertEqual(Job.objects.filter(kind='agent').count(), 1)
 
-    def test_non_text_messages_are_ignored_without_error(self):
-        self.signed(meta_payload(kind='image', message_id='wamid.IMG'))
+    def test_a_photo_is_kept_flagged_and_answered_once_but_a_reaction_is_ignored(self):
+        self.signed(meta_payload(kind='reaction', message_id='wamid.R'))
         receive_meta(WebhookEvent.objects.get(), self.connection)
         self.assertEqual(Conversation.objects.count(), 0)
+        for number in (1, 2):
+            self.signed(meta_payload(kind='image', message_id=f'wamid.IMG{number}'))
+            receive_meta(WebhookEvent.objects.get(delivery_id=f'wamid.IMG{number}'), self.connection)
+        conversation = Conversation.objects.get()
+        self.assertIn('photo', conversation.attention)
+        self.assertEqual(conversation.messages.filter(kind='media', body='[Photo]').count(), 2)
+        self.assertEqual(Job.objects.filter(kind='send').count(), 1)
+        self.assertEqual(Job.objects.filter(kind='agent').count(), 0)
 
     def test_malformed_sender_is_a_visible_error_not_a_guess(self):
         self.signed(meta_payload(sender='not-a-number'))

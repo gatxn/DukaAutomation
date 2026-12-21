@@ -25,6 +25,13 @@ AXES_FAILURE_LIMIT = 5
 AXES_COOLOFF_TIME = 1  # hours
 AXES_RESET_ON_SUCCESS = True
 AXES_LOCKOUT_TEMPLATE = 'account_locked.html'
+# Lock one username for one visitor. By IP alone, wrong passwords from one person would lock out everybody
+# who shares their address: a shop's Wi-Fi, a mobile network, or every visitor when only the proxy is seen.
+AXES_LOCKOUT_PARAMETERS = [['username', 'ip_address']]
+AXES_CLIENT_IP_CALLABLE = 'shop.clientip.client_ip'
+# The header that carries the visitor's IP (see shop/clientip.py). Render serves every request through
+# Cloudflare, which sets this one itself.
+CLIENT_IP_HEADER = os.getenv('CLIENT_IP_HEADER', 'CF-Connecting-IP' if os.getenv('RENDER') else '')
 ROOT_URLCONF = 'duka.urls'
 TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'DIRS': [BASE_DIR / 'templates'], 'APP_DIRS': True, 'OPTIONS': {'context_processors': ['django.template.context_processors.request', 'django.contrib.auth.context_processors.auth', 'django.contrib.messages.context_processors.messages']}}]
 WSGI_APPLICATION = 'duka.wsgi.application'
@@ -105,6 +112,10 @@ GHALA_API_KEY = os.getenv('GHALA_API_KEY', '')
 GHALA_OTP_TEMPLATE_NAME = os.getenv('GHALA_OTP_TEMPLATE_NAME', '')
 GHALA_OTP_TEMPLATE_LANGUAGE = os.getenv('GHALA_OTP_TEMPLATE_LANGUAGE', 'en')
 OTP_TTL_SECONDS = int(os.getenv('OTP_TTL_SECONDS', '300'))
+# Every SMS or WhatsApp code costs money, so cap how many strangers can trigger: per visitor in an hour,
+# and for the whole platform in a day (phone codes only; email keeps working once that cap is reached).
+OTP_IP_HOURLY_LIMIT = int(os.getenv('OTP_IP_HOURLY_LIMIT', '20'))
+OTP_DAILY_LIMIT = int(os.getenv('OTP_DAILY_LIMIT', '300'))
 # Inbound WhatsApp (Meta Cloud API): one webhook for the whole platform, verified with the app's secret.
 META_APP_SECRET = os.getenv('META_APP_SECRET', '')
 META_WEBHOOK_VERIFY_TOKEN = os.getenv('META_WEBHOOK_VERIFY_TOKEN', '')

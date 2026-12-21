@@ -107,9 +107,8 @@ class ReawapShopTests(TestCase):
         self.assertEqual(Message.objects.get(conversation=conversation).body, 'Mna shati?')
         self.assertEqual(Job.objects.filter(kind='agent').count(), 1)
 
-    def test_groups_media_and_outbound_events_are_ignored(self):
+    def test_groups_and_outbound_events_are_ignored(self):
         self.run_receive(self.envelope(chatId='120363@g.us', event_id='e1'))
-        self.run_receive(self.envelope(type='image', event_id='e2'))
         self.run_receive(self.envelope(direction='outbound', event_id='e3'))
         self.assertEqual(Conversation.objects.count(), 0)
 
