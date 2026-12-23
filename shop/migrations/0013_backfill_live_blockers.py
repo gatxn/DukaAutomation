@@ -16,6 +16,8 @@ def backfill(apps, schema_editor):
         Product.objects.filter(name=name, price=price, id__in=seeded).update(is_demo=True)
     # The old expiry sweep had already put this stock back.
     Order.objects.filter(payment_status='expired').update(stock_released=True)
+    # Delivered orders used to keep the label of the step before.
+    Order.objects.filter(fulfillment_status='delivered').update(status='Delivered')
     # Until now a verified Snippe event was the only way a live order could become paid.
     Order.objects.filter(is_demo=False, payment_status='paid').update(payment_method='snippe')
     # Cancelling a paid order used to keep its stock and leave no trace of the refund that was due.

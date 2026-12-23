@@ -11,7 +11,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, connection as db_connection, transaction
-from django.db.models import F, Q
+from django.db.models import F, Prefetch, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -264,6 +264,7 @@ def healthz(request):
     healthy = checks['database'] == 'ok'
     return JsonResponse({'status':'ok' if healthy else 'error','checks':checks}, status=200 if healthy else 503)
 
+RECENT_MESSAGES = 100 # Per conversation; the inbox says so when it shows only the latest ones.
 ORDER_FIELDS = ('id','name','item','total','status','payment_status','fulfillment_status','is_demo','checkout_url','delivery_address',
     'quantity','unit_price','delivery_fee','conversation_id','payment_method','payment_reference','attention','created_at','paid_at','reserved_until')
 
@@ -273,11 +274,12 @@ ORDER_FIELDS = ('id','name','item','total','status','payment_status','fulfillmen
 def state(request):
     shop = shop_for_user(request.user, min_role=ROLE_AGENT)
     contacts = []
-    for c in Conversation.objects.filter(shop=shop).prefetch_related('messages','orders').order_by('id'):
+    recent = Prefetch('messages', queryset=Message.objects.order_by('-id')[:RECENT_MESSAGES], to_attr='recent')
+    for c in Conversation.objects.filter(shop=shop).prefetch_related(recent,'orders').order_by('id'):
         latest = max(c.orders.all(), key=lambda o:o.id, default=None)
-        contacts.append({'id':c.id,'name':c.name,'phone':c.phone,'is_demo':c.is_demo,'preview':c.preview,'human':c.human,'attention':c.attention,'orderId':latest.id if latest else None,'messages':[(m.direction,m.body,m.delivery_status,m.media_url) for m in sorted(c.messages.all(), key=lambda m:m.id)]})
+        contacts.append({'id':c.id,'name':c.name,'phone':c.phone,'is_demo':c.is_demo,'preview':c.preview,'human':c.human,'attention':c.attention,'orderId':latest.id if latest else None,'last_at':c.recent[0].created_at if c.recent else None,'messages':[(m.direction,m.body,m.delivery_status,m.media_url) for m in reversed(c.recent)]})
     products = [{'id':p.id,'name':p.name,'price':p.price,'stock':p.stock,'is_demo':p.is_demo,'description':p.description,'image':p.image.url if p.image else '','gallery':[{'id':g.id,'url':g.image.url} for g in p.gallery.all()]} for p in Product.objects.filter(shop=shop).order_by('id').prefetch_related('gallery')]
-    return JsonResponse({'role':role_for(request.user),'account_email':request.user.email,'business':{'name':shop.name,'city':shop.city,'language':shop.language,'delivery':shop.delivery},'products':products,'contacts':contacts,'orders':list(Order.objects.filter(shop=shop).order_by('-id').values(*ORDER_FIELDS, phone=F('conversation__phone')))})
+    return JsonResponse({'role':role_for(request.user),'message_limit':RECENT_MESSAGES,'account_email':request.user.email,'business':{'name':shop.name,'city':shop.city,'language':shop.language,'delivery':shop.delivery},'products':products,'contacts':contacts,'orders':list(Order.objects.filter(shop=shop).order_by('-id').values(*ORDER_FIELDS, phone=F('conversation__phone')))})
 
 @require_POST
 @api

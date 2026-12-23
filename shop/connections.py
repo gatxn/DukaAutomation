@@ -46,9 +46,13 @@ def public_url(value):
         pass
     return value.rstrip('/')
 
+def worker_active():
+    # One worker serves every shop, so any fresh heartbeat counts: a shop that was just created has none yet.
+    return Connection.objects.filter(worker_heartbeat__gt=timezone.now()-timezone.timedelta(seconds=90)).exists()
+
 def status(c):
     jobs = list(Job.objects.filter(shop=c.shop).order_by('-id').values('id','kind','status','attempts','error','created_at')[:15])
-    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':bool(c.worker_heartbeat and (timezone.now()-c.worker_heartbeat).total_seconds()<90),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe','reawap')}}
+    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':worker_active(),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe','reawap')}}
 
 @require_http_methods(['GET','POST'])
 @api

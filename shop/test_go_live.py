@@ -1,9 +1,11 @@
 """The problems that used to stop Duka from going live: lost payments, stuck work, unanswered customers,
 unlimited paid codes, shared lockouts, sample products on sale and a catalogue nobody could change."""
+import importlib
 import json
 from datetime import timedelta
 from unittest.mock import patch
 from cryptography.fernet import Fernet
+from django.apps import apps
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -11,6 +13,7 @@ from .connections import enqueue
 from .models import Shop, Product, Conversation, Message, Connection, Job, WebhookEvent, Order
 from .providers import ProviderError, sales_reply
 from .secrets import seal
+from .seed import seed_demo
 from .workflow import checkout, expire_reservations, run_job, verify_payment
 
 @override_settings(CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode(), INLINE_JOB_PROCESSING=False)
@@ -186,3 +189,39 @@ class GoLiveTests(TestCase):
         order.cancel()
         self.assertEqual(self.post(f'/api/products/{self.product.id}/delete/').status_code, 200)
         self.assertFalse(Product.objects.exists())
+
+    # ---- what the workspace shows ----
+    def test_state_carries_what_a_merchant_needs_and_costs_nothing_when_unchanged(self):
+        order = self.order(quantity=2, unit_price=10000, delivery_fee=2000, delivery_address='Sinza')
+        for number in range(102):
+            Message.objects.create(conversation=self.conversation, direction='in', body=str(number))
+        response = self.client.get('/api/state/')
+        shown, contact = response.json()['orders'][0], response.json()['contacts'][0]
+        self.assertEqual((shown['id'], shown['quantity'], shown['phone'], shown['delivery_address'], shown['conversation_id']), (order.id, 2, '255712345678', 'Sinza', self.conversation.id))
+        self.assertEqual((len(contact['messages']), contact['messages'][0][1], contact['messages'][-1][1]), (100, '2', '101'))
+        self.assertTrue(contact['last_at'])
+        again = self.client.get('/api/state/', HTTP_IF_NONE_MATCH=response['ETag'])
+        self.assertEqual((again.status_code, again.content), (304, b''))
+        self.post(f'/api/orders/{order.id}/cancel/')
+        self.assertEqual(self.client.get('/api/state/', HTTP_IF_NONE_MATCH=response['ETag']).status_code, 200)
+
+    def test_a_new_shop_sees_that_the_shared_worker_is_running(self):
+        Connection.objects.update(worker_heartbeat=timezone.now())
+        newcomer = User.objects.create_user('newcomer')
+        Shop.objects.create(owner=newcomer)
+        self.client.force_login(newcomer)
+        self.assertTrue(self.client.get('/api/connections/').json()['worker_active'])
+
+    def test_existing_shops_are_brought_up_to_date(self):
+        seed_demo(self.shop)
+        Product.objects.update(is_demo=False)
+        own = Product.objects.create(shop=self.shop, name='Leather sandals', price=55000, stock=1) # same name and price as a sample
+        delivered = self.order(payment_status='paid', fulfillment_status='delivered', status='Ready for delivery')
+        refund = self.order(payment_status='paid', fulfillment_status='cancelled', status='Cancelled')
+        expired = self.order(payment_status='expired', status='Expired')
+        importlib.import_module('shop.migrations.0013_backfill_live_blockers').backfill(apps, None)
+        for item in (own, delivered, refund, expired):
+            item.refresh_from_db()
+        self.assertEqual((Product.objects.filter(is_demo=True).count(), own.is_demo), (3, False))
+        self.assertEqual((delivered.status, expired.stock_released, self.stock()), ('Delivered', True, 5))
+        self.assertIn('Refund TZS 22,000', refund.attention)

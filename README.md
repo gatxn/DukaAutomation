@@ -15,13 +15,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
 ```
 
-Open http://127.0.0.1:8000/signup/ and create your shop. In a second terminal, from the same folder:
+After an update, run `python manage.py migrate` first. Open http://127.0.0.1:8000/signup/ and create your shop. In a second terminal, from the same folder:
 
 ```powershell
 .\.venv\Scripts\python.exe manage.py process_jobs
 ```
 
-Safe to run as a single worker (the baseline) or multiple parallel workers once `DATABASE_URL` points at PostgreSQL (job claiming uses `SELECT ... FOR UPDATE SKIP LOCKED` there; SQLite keeps the original single-worker-safe claim). It processes signed webhooks, AI responses, outgoing messages, and a stock-reservation-expiry sweep, all from a database-backed queue. Failed jobs are visible in **Settings → Connection activity**; fix the issue and click **Retry**. Jobs are not automatically retried after provider failures. Interrupted jobs become eligible again after five minutes. The worker and web server must share the same database and encryption key.
+Safe to run as a single worker (the baseline) or multiple parallel workers once `DATABASE_URL` points at PostgreSQL (job claiming uses `SELECT ... FOR UPDATE SKIP LOCKED` there; SQLite keeps the original single-worker-safe claim). It processes signed webhooks, AI responses, outgoing messages, and a stock-reservation-expiry sweep, all from a database-backed queue. Failed jobs are visible in **Settings → Connection activity**; fix the issue and click **Retry**. Temporary provider failures are retried twice (after 20 and 90 seconds), except a Meta send that may already have gone through. When the assistant or a message fails for good, the conversation is marked as waiting for the merchant and the customer gets a short holding reply. Interrupted jobs become eligible again after five minutes. The worker and web server must share the same database and encryption key. On a host without a worker, set `INLINE_JOB_PROCESSING=1` and the web process does all of this itself.
 
 On macOS/Linux use `.venv/bin/python`. Optional administration: `python manage.py createsuperuser`, then `/admin/`.
 
@@ -78,10 +78,14 @@ Incoming requests require the documented Ghala HMAC signature over timestamp and
 4. The customer receives the hosted checkout URL through Ghala. A merchant can also obtain it from the live order details.
 5. A signed `payment.completed` event must match the shop, order, unique payment key, amount and currency. Duka then fetches the stored Snippe session reference server-side and requires completed status and matching metadata before marking the order paid.
 
-Browser redirects and customer messages never prove payment. Duplicate events cannot create repeated confirmation messages. Failed/expired payment events do not downgrade paid orders. Session creation retries use the same payment key. Sessions currently expire after one hour; automatic renewal, reservation expiry/release, cancellations and refunds are not implemented. Review expired or abandoned orders manually before a real pilot. Demo payment controls only work on demo conversations/orders and never call Snippe.
+Browser redirects and customer messages never prove payment. Duplicate events cannot create repeated confirmation messages. Failed/expired payment events do not downgrade paid orders. Session creation retries use the same payment key. Payment links last one hour and stock is held for 75 minutes, so the hold always outlives the link. A payment that still arrives late revives the order; if the stock has gone, or the order was cancelled, the order is marked **Needs attention** instead of the payment being lost. Cancelling returns the stock and closes the payment link. Duka never moves money back: refund the customer yourself, then record it on the order.
+
+Shops without Snippe hold stock for 72 hours. Record cash or mobile money sent straight to the shop on the order itself (managers and owners). Demo payment controls only work on demo conversations/orders and never call Snippe.
 
 ## Products and assistant
 
+- New shops start with three products marked **Sample**. They are for practice only: the assistant never offers them. Edit one and tick **Sell this product to customers** to make it real, or delete it.
+- Click a product’s name to edit its price, stock or description, or to delete it. Products with open orders cannot be deleted.
 - Add a description and JPG/PNG/WebP photo when creating a product. Click an existing product’s image or plus icon to add/replace its photo.
 - Uploads are limited to 5 MB and 20 megapixels, decoded, stripped of metadata, resized to fit 1600×1600 and saved as randomly named JPEGs. Uploaded files live in `media/`; they are excluded from the source archive.
 - In **Assistant**, set the name, API key and actual shop policies. The assistant reads that shop’s prices, stock, descriptions, delivery fee and language preference (up to 200 catalog products).
@@ -89,6 +93,8 @@ Browser redirects and customer messages never prove payment. Duplicate events ca
 - The Responses API uses `gpt-4.1-mini`, strict structured output and `store:false`. Relevant customer messages and catalog data are sent to OpenAI. Local messages and webhook bodies remain in the app database.
 - A live order offer must name a valid in-stock product, integer quantity and delivery address. The server calculates a quote using database prices. Only an exact subsequent `CONFIRM` or `THIBITISHA` message places the order. Changed prices, stock shortages and quotes older than 30 minutes require a new quote. Duplicate confirmation jobs reserve stock once.
 - **Take over**, or sending a personal reply, pauses AI and clears the old quote. Live personal replies can attach a product photo. Resume the assistant when ready; future incoming messages trigger replies. It can also hand off on a customer’s request.
+- Photos, voice notes and files are kept in the chat as a placeholder and marked as waiting for you, because the assistant reads text only.
+- The workspace checks for new messages every ten seconds. If `RESEND_API_KEY` is set and the owner has saved an email address, Duka also emails them when a chat or payment needs them.
 - Agent output is still probabilistic. Review your policy text and test realistic Swahili/English questions before enabling replies. Database actions and payment states are validated by Python, not trusted to model-generated claims.
 
 ## Staff and roles
@@ -117,7 +123,7 @@ python manage.py test
 ruff check shop duka
 ```
 
-79 automated backend tests pass: the original merchant/account/order isolation checks plus encrypted write-only credentials, photo re-encoding and adversarial upload rejection (path traversal, SVG/XXE, decompression bombs, zero-byte files), signature freshness/tampering, duplicate webhooks, unconfigured mapping, Snippe session contract and server verification, live-vs-demo separation, AI product validation, explicit order confirmation, stock idempotency, failed quote delivery, cross-shop payment rejection (a systematic sweep across every tenant-scoped endpoint, not just spot checks), handover/takeover/manual-reply flows, failed-job retry, RBAC role enforcement and audit logging, the order/payment/fulfillment state machine and stock-reservation expiry, login throttling, password reset, and backup/restore. Provider requests in these tests are mocked; no real messages or payments were sent.
+More than 150 automated backend tests pass: the original merchant/account/order isolation checks plus encrypted write-only credentials, photo re-encoding and adversarial upload rejection (path traversal, SVG/XXE, decompression bombs, zero-byte files), signature freshness/tampering, duplicate webhooks, unconfigured mapping, Snippe session contract and server verification, live-vs-demo separation, AI product validation, explicit order confirmation, stock idempotency, failed quote delivery, cross-shop payment rejection (a systematic sweep across every tenant-scoped endpoint, not just spot checks), handover/takeover/manual-reply flows, failed-job retry, RBAC role enforcement and audit logging, the order/payment/fulfillment state machine and stock-reservation expiry, login throttling, password reset, and backup/restore. Provider requests in these tests are mocked; no real messages or payments were sent.
 
 A thin Playwright E2E smoke test (`e2e/`) additionally covers signup → demo sale flow → product-detail dialog → Settings against the real running app (requires Node.js — see `e2e/README.md`).
 

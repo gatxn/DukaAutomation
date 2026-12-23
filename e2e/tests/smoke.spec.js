@@ -13,7 +13,7 @@ test('signup, demo sale flow, product detail dialog, and settings all work end t
   await page.locator('#id_username').fill(username);
   await page.locator('#id_password1').fill(password);
   await page.locator('#id_password2').fill(password);
-  await page.getByRole('button', { name: /create sample shop/i }).click();
+  await page.getByRole('button', { name: /create my shop/i }).click();
 
   await expect(page).toHaveURL(/\/(#.*)?$/);
   await expect(page.locator('h1')).toContainText(/karibu|selling/i, { timeout: 10000 });

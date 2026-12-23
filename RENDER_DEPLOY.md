@@ -79,14 +79,19 @@ channel just shows a clean "not configured yet" error until you set it up. Full 
 
 ## One thing to know before you rely on this
 
-**The worker service costs money on Render** — Render's free plan doesn't currently support
-background worker services running continuously; `duka-worker` will need at least the paid Starter
-plan to run `process_jobs` around the clock. Without it, webhooks are received and queued but never
-processed (no AI replies, no outbound messages, no payment confirmation) — the app will look "stuck"
-for customers, not broken. If you want to stay fully free while testing before committing to a
-paid tier, you can run `process_jobs` yourself against the same Supabase `DATABASE_URL` from your
-own machine temporarily (paste it into your local `.env`), but that's a stopgap, not a real
-deployment.
+**A separate worker costs money on Render** — the free plan has no background workers. `render.yaml`
+therefore sets `INLINE_JOB_PROCESSING=1`, and `duka-web` processes messages, payments, retries and
+expired reservations itself. That stops whenever the service sleeps or restarts, so before real volume
+move `duka-worker` to a paid plan, run `process_jobs` there and set `INLINE_JOB_PROCESSING=0`.
+
+**Visitor addresses** — sign-in lockouts and verification-code limits use the visitor's IP, which Duka
+reads from the `CF-Connecting-IP` header when it runs on Render. After the first deploy, sign in and check
+that the newest row of `shop_auditlog` (Supabase → Table Editor) shows your own public IP. If it shows an internal address, set
+`CLIENT_IP_HEADER` to the header Render uses. Never choose `X-Forwarded-For`: visitors can fill it in.
+
+**Verification-code costs** — each phone number or email gets at most 5 codes an hour, each visitor 20 an
+hour (`OTP_IP_HOURLY_LIMIT`), and the whole platform 300 SMS/WhatsApp codes a day (`OTP_DAILY_LIMIT`).
+Email codes keep working after the daily limit is reached.
 
 ## Redeploying after a code change
 

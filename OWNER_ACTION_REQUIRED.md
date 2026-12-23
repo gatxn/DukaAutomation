@@ -174,8 +174,8 @@ the Cloud API (`POST /webhooks/meta/`). No Ghala account is needed.
 3. In Duka → Settings → WhatsApp Cloud API, enter the **Phone number ID** and permanent token. Duka
    checks them against Meta before saving. In Assistant, add your OpenAI key and enable replies.
 **Worker:** `INLINE_JOB_PROCESSING=1` (already set in `render.yaml`) makes the web process run the
-queued jobs, because the free plan has no worker. A restart mid-reply leaves a job failed or stuck;
-Settings shows it and its Retry button resends. Use a real `process_jobs` worker before real volume.
+queued jobs, because the free plan has no worker. A job interrupted by a restart is picked up again after
+five minutes; one that fails for good is shown in Settings with a Retry button. Use a real `process_jobs` worker before real volume.
 **Not yet verified:** the webhook shape, signature and send format follow Meta's documentation and
 are unit-tested with mocks, but nothing has run against Meta's live API.
 
