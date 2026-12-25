@@ -20,22 +20,21 @@ Render specifically (a ready-to-use `render.yaml` blueprint is committed at the 
 Netlify does not work for this app: it has no way to run a persistent WSGI process or the
 continuously-running background worker this app needs, and no persistent database storage).
 
-## 2. A managed PostgreSQL database and object storage (Supabase)
+## 2. A managed PostgreSQL database (Neon) and object storage (Supabase)
 
-**What:** A Supabase project (free tier is enough to start) — its Postgres database for
-`DATABASE_URL`, and its S3-compatible Storage bucket for product photos, so both live on the same
-account. You create the project, bucket, and keys; nothing here can be done on your behalf since it
-requires a Supabase account and its dashboard.
+**What:** A Neon project for `DATABASE_URL` and a Supabase Storage bucket for product photos (free tiers are
+enough to start). The Neon project `duka-production` was created on 2026-12-25; its connection string still has
+to be pasted into Render, by you.
 **Why:** SQLite is not safe for concurrent production writes (Prototype Audit AR5), and Render's own
 disk does not reliably persist uploaded photos (confirmed directly against a live deploy) — a
-Postgres instance and object-storage bucket are both required, and Supabase's free tier covers both
+Postgres instance and object-storage bucket are both required, and the free tiers cover both
 without paying for Render's disk add-on. The application code is already wired for both (Phase 6 of
 this transformation, plus the `django-storages` integration) — this is purely an infrastructure/
 account step.
-**Where:** supabase.com — full walkthrough (creating the project, connection string, bucket, and
-S3 keys) is in `RENDER_DEPLOY.md` → "Setting up Supabase".
+**Where:** console.neon.tech and supabase.com — full walkthrough in `RENDER_DEPLOY.md` → "Setting up Neon" and
+"Setting up Supabase".
 **Environment:** Staging and production.
-**Env vars:** `DATABASE_URL` (Supabase's Transaction/pooled connection string), plus
+**Env vars:** `DATABASE_URL` (Neon's connection string, pooling off), plus
 `SUPABASE_S3_ENDPOINT`, `SUPABASE_S3_ACCESS_KEY_ID`, `SUPABASE_S3_SECRET_ACCESS_KEY`,
 `SUPABASE_S3_BUCKET`, `SUPABASE_PUBLIC_URL`.
 **After you have it:** Set all six env vars in your hosting provider's dashboard (never in a

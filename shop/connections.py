@@ -48,7 +48,8 @@ def public_url(value):
 
 def worker_active():
     # One worker serves every shop, so any fresh heartbeat counts: a shop that was just created has none yet.
-    return Connection.objects.filter(worker_heartbeat__gt=timezone.now()-timezone.timedelta(seconds=90)).exists()
+    # Without a separate worker, this web process does the work itself.
+    return inline.running() or Connection.objects.filter(worker_heartbeat__gt=timezone.now()-timezone.timedelta(seconds=90)).exists()
 
 def status(c):
     jobs = list(Job.objects.filter(shop=c.shop).order_by('-id').values('id','kind','status','attempts','error','created_at')[:15])
@@ -215,7 +216,9 @@ def preview_agent(request):
         return JsonResponse({'error':str(exc)},status=400)
 
 def enqueue(shop,kind,key,payload):
-    return Job.objects.get_or_create(key=key,defaults={'shop':shop,'kind':kind,'payload':payload,'available_at':timezone.now()})[0]
+    job = Job.objects.get_or_create(key=key,defaults={'shop':shop,'kind':kind,'payload':payload,'available_at':timezone.now()})[0]
+    transaction.on_commit(inline.wake) # The background loop may be asleep for hours.
+    return job
 
 @require_POST
 @api

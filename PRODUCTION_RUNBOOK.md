@@ -9,7 +9,8 @@
 
 ## Database outage
 
-1. `/healthz/` will report `"database": "error"`.
+1. `/healthz/` will report `"database": "error"`. On Neon, first check **Monitoring**: a free project that
+   has used its 100 compute hours is stopped until the next month or an upgrade.
 2. Check your PostgreSQL provider's status page/dashboard first (managed Postgres outages are
    usually provider-side).
 3. If self-hosted, check the Postgres process/host directly.

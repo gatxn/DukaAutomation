@@ -12,7 +12,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, connection as db_connection, transaction
 from django.db.models import F, Prefetch, Q
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -24,6 +24,7 @@ from .permissions import shop_for_user, role_for
 from .providers import send_otp, ProviderError
 from .audit import log_action
 from .clientip import client_ip, is_public
+from . import inline
 from .seed import seed_demo
 
 logger = logging.getLogger(__name__)
@@ -251,6 +252,10 @@ def home(request):
 
 @require_safe
 def healthz(request):
+    if request.method == 'HEAD':
+        # Uptime monitors and our own keep-awake ping: only 'is the site up'. Asking the database every few
+        # minutes would keep Neon awake all month and use up its free hours by the middle of it.
+        return HttpResponse()
     checks = {}
     try:
         with db_connection.cursor() as cursor:
@@ -260,7 +265,7 @@ def healthz(request):
         checks['database'] = 'error'
     total_shops = Shop.objects.count()
     active_workers = Connection.objects.filter(worker_heartbeat__gte=timezone.now()-timezone.timedelta(minutes=2)).count()
-    checks['worker'] = 'ok' if total_shops == 0 or active_workers > 0 else 'no_active_worker'
+    checks['worker'] = 'ok' if total_shops == 0 or active_workers > 0 or inline.running() else 'no_active_worker'
     healthy = checks['database'] == 'ok'
     return JsonResponse({'status':'ok' if healthy else 'error','checks':checks}, status=200 if healthy else 503)
 
@@ -362,7 +367,7 @@ def save_settings(request):
 @transaction.atomic
 def conversation_action(request,contact_id,action):
     shop = shop_for_user(request.user, min_role=ROLE_AGENT)
-    c = get_object_or_404(Conversation.objects.select_for_update().select_related('shop','product'),id=contact_id,shop=shop)
+    c = get_object_or_404(Conversation.objects.select_for_update(of=('self',)).select_related('shop','product'),id=contact_id,shop=shop)
     if not c.is_demo and action not in ('handover','handled'):
         return JsonResponse({'error':'Use the live message and checkout controls for this customer.'},status=400)
     if action == 'handover':

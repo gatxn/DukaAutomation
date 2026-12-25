@@ -37,9 +37,10 @@ TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'DIR
 WSGI_APPLICATION = 'duka.wsgi.application'
 # DATABASE_URL (e.g. postgres://user:pass@host:5432/dbname) switches the engine to PostgreSQL
 # in any environment that sets it; unset (local dev today) keeps the existing SQLite config
-# untouched. conn_max_age enables persistent connections only once Postgres is in use.
+# untouched. conn_max_age enables persistent connections only once Postgres is in use; the health
+# check replaces one that the database closed meanwhile (Neon does when it goes to sleep).
 if os.getenv('DATABASE_URL'):
-    DATABASES = {'default': dj_database_url.parse(os.getenv('DATABASE_URL'), conn_max_age=600)}
+    DATABASES = {'default': dj_database_url.parse(os.getenv('DATABASE_URL'), conn_max_age=600, conn_health_checks=True)}
 else:
     DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'db.sqlite3', 'OPTIONS': {'timeout': 20}}}
 AUTH_PASSWORD_VALIDATORS = [{'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'}, {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'}, {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'}, {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'}]
