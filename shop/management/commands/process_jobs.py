@@ -26,6 +26,7 @@ def claim_job(now):
     job = Job.objects.filter(status='pending', available_at__lte=now).order_by('id').first()
     if not job or not Job.objects.filter(id=job.id, status='pending').update(status='running', locked_at=now, attempts=job.attempts+1):
         return None
+    job.refresh_from_db()
     return job
 
 class Command(BaseCommand):

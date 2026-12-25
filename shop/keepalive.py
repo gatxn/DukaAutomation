@@ -30,7 +30,7 @@ def target_url():
 
 def _ping(url):
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'duka-keepalive'})
+        request = urllib.request.Request(url, method='HEAD', headers={'User-Agent': 'duka-keepalive'})  # HEAD: no database
         with urllib.request.urlopen(request, timeout=60) as response:
             response.read(1)
     except Exception as error:  # never let a failed ping affect the app

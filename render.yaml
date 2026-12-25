@@ -19,7 +19,7 @@ services:
       - key: AI_MODEL
         value: "gpt-4.1-mini"
       # Set these in the Render dashboard (Environment tab) — never committed here.
-      # Supabase project → Settings → Database → Connection string (URI, "Transaction" pooler mode).
+      # Neon project → Connect → connection string, with connection pooling off.
       - key: DATABASE_URL
         sync: false
       # Supabase project → Settings → Storage / S3 Connection.

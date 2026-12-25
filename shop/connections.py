@@ -46,9 +46,14 @@ def public_url(value):
         pass
     return value.rstrip('/')
 
+def worker_active():
+    # One worker serves every shop, so any fresh heartbeat counts: a shop that was just created has none yet.
+    # Without a separate worker, this web process does the work itself.
+    return inline.running() or Connection.objects.filter(worker_heartbeat__gt=timezone.now()-timezone.timedelta(seconds=90)).exists()
+
 def status(c):
     jobs = list(Job.objects.filter(shop=c.shop).order_by('-id').values('id','kind','status','attempts','error','created_at')[:15])
-    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':bool(c.worker_heartbeat and (timezone.now()-c.worker_heartbeat).total_seconds()<90),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe','reawap')}}
+    return {'public_url':c.public_url,'configured':{key:bool(getattr(c,key)) for key in SECRET_FIELDS},'ghala_map':c.ghala_map,'mapping_confirmed':c.mapping_confirmed,'ghala_subscription':c.ghala_subscription,'meta_phone_number_id':c.meta_phone_number_id,'meta_webhook':f'{c.public_url}/webhooks/meta/' if c.public_url else '','agent_name':c.agent_name,'agent_policies':c.agent_policies,'agent_enabled':c.agent_enabled,'ghala_auto_reply_disabled':c.ghala_auto_reply_disabled,'model':c.model,'worker_active':worker_active(),'jobs':jobs,'webhooks':{provider:f'{c.public_url}/webhooks/{provider}/{c.webhook_id}/' for provider in ('ghala','snippe','reawap')}}
 
 @require_http_methods(['GET','POST'])
 @api
@@ -211,7 +216,9 @@ def preview_agent(request):
         return JsonResponse({'error':str(exc)},status=400)
 
 def enqueue(shop,kind,key,payload):
-    return Job.objects.get_or_create(key=key,defaults={'shop':shop,'kind':kind,'payload':payload,'available_at':timezone.now()})[0]
+    job = Job.objects.get_or_create(key=key,defaults={'shop':shop,'kind':kind,'payload':payload,'available_at':timezone.now()})[0]
+    transaction.on_commit(inline.wake) # The background loop may be asleep for hours.
+    return job
 
 @require_POST
 @api
@@ -224,15 +231,16 @@ def send_message(request,contact_id):
     if not (c.ghala_token or c.uses_meta or c.uses_reawap):
         return JsonResponse({'error':'Connect WhatsApp in Settings first.'},status=400)
     # Manual replies pause the assistant before the message is queued.
-    Conversation.objects.filter(id=conversation.id).update(human=True,quote={})
+    Conversation.objects.filter(id=conversation.id).update(human=True,quote={},attention='')
     payload = {'conversation_id':conversation.id,'text':body.strip(),'manual':True}
     product_id = request.payload.get('product_id')
     if product_id:
-        p = get_object_or_404(Product,id=product_id,shop=conversation.shop)
+        p = get_object_or_404(Product,id=product_id,shop=conversation.shop,is_demo=False)
         if not p.image or not c.public_url:
             return JsonResponse({'error':'Add a product photo and public HTTPS URL first.'},status=400)
         payload['media_url'] = c.public_url+p.image.url
     job = enqueue(conversation.shop,'send',f'manual-{uuid.uuid4()}',payload)
+    inline.kick()
     return JsonResponse({'queued':True,'job_id':job.id})
 
 @require_POST
@@ -246,11 +254,27 @@ def checkout_api(request,order_id):
     except ProviderError as exc:
         return JsonResponse({'error':str(exc)},status=400)
 
+def record_payment(order,data):
+    """The merchant says they have the money: cash, or mobile money sent straight to the shop."""
+    method,reference = data.get('method'),data.get('reference','')
+    if method not in Order.MANUAL_METHODS:
+        raise ValueError('Choose how the customer paid.')
+    if not isinstance(reference,str) or len(reference)>150:
+        raise ValueError('The payment reference is too long.')
+    if order.fulfillment_status==Order.FULFILLMENT_CANCELLED:
+        raise ValueError('This order was cancelled. Ask the customer to order again.')
+    if order.payment_status in (Order.PAYMENT_PAID,Order.PAYMENT_REFUNDED) or order.settle(method,reference.strip())=='duplicate':
+        raise ValueError('This order is already paid.')
+    return True
+
 @require_POST
 @api
 def order_action(request,order_id,action):
-    shop = shop_for_user(request.user, min_role=ROLE_MANAGER)
+    from .workflow import can_message, confirm_payment
+    c = connection_for(request.user, min_role=ROLE_MANAGER)
+    shop = c.shop
     order = get_object_or_404(Order,id=order_id,shop=shop)
+    details = {}
     try:
         if action=='ready':
             ok = order.mark_ready_for_delivery()
@@ -258,13 +282,28 @@ def order_action(request,order_id,action):
             ok = order.mark_delivered()
         elif action=='cancel':
             ok = order.cancel()
+        elif action=='paid':
+            ok = record_payment(order,request.payload)
+            details = {'method':order.payment_method,'reference':order.payment_reference}
+        elif action=='refunded':
+            ok = order.mark_refunded()
+        elif action=='resolve':
+            if order.payment_status==Order.PAYMENT_PAID and order.fulfillment_status==Order.FULFILLMENT_CANCELLED:
+                raise ValueError('Refund the customer, then mark the order refunded.')
+            ok = Order.objects.filter(id=order.id).exclude(attention='').update(attention='')
         else:
             return JsonResponse({'error':'Unknown action.'},status=404)
     except ValueError as exc:
         return JsonResponse({'error':str(exc)},status=400)
     if ok:
-        log_action(request,f'order_{action}',target=order,shop=shop)
-    return JsonResponse({'ok':True})
+        log_action(request,f'order_{action}',target=order,shop=shop,**details)
+        if action in ('paid','cancel') and order.checkout_reference and order.payment_method!=Order.METHOD_SNIPPE and c.snippe_token:
+            # Otherwise the customer could still pay through the link, a second time or for a cancelled order.
+            enqueue(shop,'close_checkout',f'close-{order.id}',{'order_id':order.id})
+        if action=='paid' and order.conversation and can_message(order.conversation,c):
+            confirm_payment(order,c)
+        inline.kick()
+    return JsonResponse({'ok':True,'attention':'' if action=='resolve' else order.attention})
 
 @require_POST
 @api
@@ -277,6 +316,7 @@ def retry_job(request,job_id):
     job.available_at=timezone.now()
     job.save(update_fields=['status','attempts','error','available_at'])
     log_action(request,'job_retried',target=job,shop=shop)
+    inline.kick()
     return JsonResponse({'ok':True})
 
 @require_http_methods(['GET','POST'])
@@ -378,7 +418,7 @@ def webhook(request,provider,webhook_id):
         event,created = WebhookEvent.objects.get_or_create(shop=c.shop,provider=provider,delivery_id=delivery_id,defaults={'event_type':event_type,'payload':payload})
         if created:
             enqueue(c.shop,'webhook',f'event-{event.id}',{'event_id':event.id})
-    if provider=='reawap' and created:
+    if created:
         inline.kick()
     return JsonResponse({'received':True})
 

@@ -19,6 +19,8 @@ urlpatterns = [
     path('api/state/', views.state),
     path('api/account/email/', views.account_email),
     path('api/products/', views.add_product),
+    path('api/products/<int:product_id>/', views.update_product),
+    path('api/products/<int:product_id>/delete/', views.delete_product),
     path('api/settings/', views.save_settings),
     path('api/connections/', connections.settings_api),
     path('api/connections/ghala/register/', connections.register_ghala),

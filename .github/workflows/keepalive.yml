@@ -20,5 +20,6 @@ jobs:
         run: |
           curl --silent --show-error --location --max-time 90 --retry 2 --output /dev/null \
             --write-out "home: %{http_code} in %{time_total}s\n" https://dukanibot.com/
-          curl --silent --show-error --max-time 30 --output /dev/null \
+          # HEAD does not use the database, which must be able to sleep (Neon's free hours).
+          curl --head --silent --show-error --max-time 30 --output /dev/null \
             --write-out "healthz: %{http_code} in %{time_total}s\n" https://dukanibot.com/healthz/

@@ -23,9 +23,8 @@ securely — losing it makes every merchant's saved credentials unreadable).
 
 Set `DATABASE_URL` (see `.env.example`). The app auto-switches engines based on this — no code
 change needed (Phase 6 of this transformation made this Postgres-ready). This project uses
-Supabase's managed Postgres (its free-tier connection string, in Transaction/pooled mode — see
-`RENDER_DEPLOY.md` → "Setting up Supabase") rather than Render's own database, since it doesn't
-expire and pairs with the same project's Storage bucket for media (item 4 below).
+Neon's managed Postgres (see `RENDER_DEPLOY.md` → "Setting up Neon", including its free compute hours)
+rather than Render's own free database, which expires.
 
 ## 4. Configure media storage
 

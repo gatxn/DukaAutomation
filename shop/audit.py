@@ -1,4 +1,5 @@
 """Audit trail helper. Never pass secrets/credential values as metadata here."""
+from .clientip import client_ip
 from .models import AuditLog
 
 def log_action(request, action, target=None, result='ok', shop=None, actor=None, **metadata):
@@ -12,5 +13,5 @@ def log_action(request, action, target=None, result='ok', shop=None, actor=None,
         target_id=str(getattr(target, 'id', '')) if target is not None else '',
         result=result,
         metadata=metadata,
-        ip_address=request.META.get('REMOTE_ADDR') if hasattr(request, 'META') else None,
+        ip_address=client_ip(request) if hasattr(request, 'META') else None,
     )

@@ -9,7 +9,8 @@
 
 ## Database outage
 
-1. `/healthz/` will report `"database": "error"`.
+1. `/healthz/` will report `"database": "error"`. On Neon, first check **Monitoring**: a free project that
+   has used its 100 compute hours is stopped until the next month or an upgrade.
 2. Check your PostgreSQL provider's status page/dashboard first (managed Postgres outages are
    usually provider-side).
 3. If self-hosted, check the Postgres process/host directly.
@@ -19,7 +20,8 @@
 
 1. `/healthz/` reports `"worker": "no_active_worker"` if no `Connection.worker_heartbeat` has
    updated in the last 2 minutes across any shop.
-2. Check the `process_jobs` process is running under your process supervisor; restart if not.
+2. Check the `process_jobs` process is running under your process supervisor; restart if not. With
+   `INLINE_JOB_PROCESSING=1` there is no such process: restart the web service instead.
 3. Jobs stuck in `status='running'` for over 5 minutes are automatically requeued by the worker's
    own startup/heartbeat loop — no manual intervention needed once the worker is back up.
 4. Check Settings → Connection activity for any jobs stuck in `failed` status; use the Retry
@@ -32,7 +34,9 @@
    webhook events already received for them — a mismatch (event received but order still pending)
    needs manual investigation, since it means `verify_payment()`'s server-side re-check with
    Snippe itself failed or disagreed with the webhook payload.
-3. Snippe's own dashboard is the source of truth for whether a payment actually succeeded — never
+3. Orders marked "Needs attention" say what to do: refund a payment for a cancelled order, restock, or
+   check a payment Duka could not verify. Duka records refunds but never sends money.
+4. Snippe's own dashboard is the source of truth for whether a payment actually succeeded — never
    trust a customer's claim or screenshot (this is enforced in code, not just policy).
 
 ## Webhook failure
@@ -63,8 +67,8 @@
 1. `ProviderError` from `sales_reply()` surfaces in the `agent`-kind job's error field.
 2. Common cause: API key removed/expired, or billing issue on the OpenAI account — check
    platform.openai.com directly.
-3. While the assistant is down, conversations simply don't get an AI reply; a merchant can always
-   take over manually via the Inbox regardless of assistant state.
+3. While the assistant is down each reply is tried three times. The customer then gets a short holding
+   message and the chat is marked "Waiting" in the Inbox, where the merchant can answer.
 
 ## Backup restoration
 
@@ -89,9 +93,9 @@ overwritten). `CREDENTIAL_ENCRYPTION_KEY`/`DJANGO_SECRET_KEY`: see Security inci
 ## Stuck order
 
 1. Check `payment_status`/`fulfillment_status` in the order detail dialog.
-2. A pending order past its 30-minute reservation window is auto-expired by the worker's
-   `expire_reservations()` sweep (runs every ~30s alongside the heartbeat) — stock is released
-   automatically. No manual action needed unless the worker itself is down (see Worker failure).
+2. A pending order is auto-expired when its "Stock is held until" time passes (75 minutes with a
+   Snippe link, 72 hours when paid by hand) and its stock is released automatically. A payment that
+   arrives later still revives the order. No manual action needed unless the worker itself is down (see Worker failure).
 3. To manually cancel: use the order detail dialog's "Cancel order" action (manager+, refuses once
    delivered).
 
